@@ -1,62 +1,17 @@
-const DEFAULTS = {
-  enabled: true,
-  siteOverrides: {},
-  elementOverrides: {},
-  pickerSelection: null,
-  theme: {
-    brightness: 92,
-    contrast: 108,
-    sepia: 4,
-    grayscale: 0,
-    hue: 0,
-    bg: '#111827',
-    fg: '#e5e7eb',
-    link: '#93c5fd',
-    border: 'rgba(255, 255, 255, 0.14)',
-    surface: 'rgba(255, 255, 255, 0.06)',
-    tagBg: 'rgba(147, 197, 253, 0.18)',
-    tagFg: '#dbeafe',
-    tagBorder: 'rgba(147, 197, 253, 0.34)'
-  }
-};
-
 async function getState() {
   return chrome.runtime.sendMessage({ type: 'get-state' });
 }
 
-async function setEnabled(enabled) {
-  await chrome.runtime.sendMessage({ type: 'set-enabled', enabled });
+async function getActiveTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab?.id) {
-    try {
-      await ensureContentScript(tab);
-      await chrome.tabs.sendMessage(tab.id, { type: 'refresh-dark-mode' });
-    } catch {}
-  }
+  return tab;
 }
 
-async function ensureContentScript(tab) {
-  if (!tab?.id || !getTabHost(tab.url)) {
-    throw new Error('Unsupported tab');
-  }
-
-  try {
-    await chrome.tabs.sendMessage(tab.id, { type: 'ping-free-dark-mode' });
-    return;
-  } catch {}
-
-  await chrome.scripting.executeScript({
-    target: { tabId: tab.id, allFrames: true },
-    files: ['content.js'],
-  });
-}
-
-function rgbaOrHexToHex(color, fallback) {
-  if (!color) return fallback;
-  if (color.startsWith('#')) return color;
-  const match = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*[\d.]+)?\)/i);
-  if (!match) return fallback;
-  return `#${[match[1], match[2], match[3]].map((v) => Number(v).toString(16).padStart(2, '0')).join('')}`;
+function setPickerStatus(text, isError = false) {
+  const el = document.getElementById('picker-status');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle('is-error', isError);
 }
 
 function getTabHost(url) {
@@ -68,244 +23,166 @@ function getTabHost(url) {
   }
 }
 
-function setPickerStatus(message) {
-  const statusEl = document.getElementById('picker-status');
-  if (statusEl) statusEl.textContent = message;
-}
-
-function getPresetColors(preset, theme) {
-  if (preset === 'surface') {
-    return {
-      bg: rgbaOrHexToHex(theme.surface, '#1a1f2e'),
-      fg: rgbaOrHexToHex(theme.fg, '#e5e7eb'),
-      border: rgbaOrHexToHex(theme.border, '#93c5fd'),
-    };
+function getHostname(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, '').toLowerCase();
+  } catch {
+    return '';
   }
+}
 
-  if (preset === 'tag') {
-    return {
-      bg: rgbaOrHexToHex(theme.tagBg, '#1d4ed8'),
-      fg: rgbaOrHexToHex(theme.tagFg, '#dbeafe'),
-      border: rgbaOrHexToHex(theme.tagBorder, '#93c5fd'),
-    };
+async function setEnabled(enabled) {
+  await chrome.runtime.sendMessage({ type: 'set-enabled', enabled });
+  const tab = await getActiveTab();
+  if (tab?.id) {
+    chrome.tabs.sendMessage(tab.id, { type: 'refresh-dark-mode' }).catch(() => {});
   }
-
-  return null;
 }
 
-function setColorInputsDisabled(disabled) {
-  ['picker-bg', 'picker-fg', 'picker-border'].forEach((id) => {
-    const input = document.getElementById(id);
-    if (input) input.disabled = disabled;
-  });
-}
-
-function applyPresetToInputs(preset, theme) {
-  const colors = getPresetColors(preset, theme);
-  if (!colors) return;
-  const bgEl = document.getElementById('picker-bg');
-  const fgEl = document.getElementById('picker-fg');
-  const borderEl = document.getElementById('picker-border');
-  if (!bgEl || !fgEl || !borderEl) return;
-  bgEl.value = colors.bg;
-  fgEl.value = colors.fg;
-  borderEl.value = colors.border;
-}
-
-function detectSelectionPreset(selection, saved, theme) {
-  if (!saved || (!saved.bg && !saved.fg && !saved.border)) return 'custom';
-
-  const surface = getPresetColors('surface', theme);
-  const tag = getPresetColors('tag', theme);
-  const current = {
-    bg: rgbaOrHexToHex(saved.bg || selection?.bg, '#1a1f2e'),
-    fg: rgbaOrHexToHex(saved.fg || selection?.fg, '#e5e7eb'),
-    border: rgbaOrHexToHex(saved.border || selection?.border, '#93c5fd'),
-  };
-
-  if (surface && current.bg === surface.bg && current.fg === surface.fg && current.border === surface.border) {
-    return 'surface';
-  }
-
-  if (tag && current.bg === tag.bg && current.fg === tag.fg && current.border === tag.border) {
-    return 'tag';
-  }
-
-  return 'custom';
-}
-
-function updatePreview() {
-  const preview = document.getElementById('picker-preview');
-  const bg = document.getElementById('picker-bg')?.value;
-  const fg = document.getElementById('picker-fg')?.value;
-  const border = document.getElementById('picker-border')?.value;
-  if (!preview || !bg || !fg || !border) return;
-  preview.style.backgroundColor = bg;
-  preview.style.color = fg;
-  preview.style.borderColor = border;
-}
-
-function renderSelection(selection, state, host) {
-  const detailsEl = document.getElementById('selection-details');
-  const labelEl = document.getElementById('selection-label');
-  const selectorEl = document.getElementById('selection-selector');
-  const bgEl = document.getElementById('picker-bg');
-  const fgEl = document.getElementById('picker-fg');
-  const borderEl = document.getElementById('picker-border');
-  const presetEl = document.getElementById('picker-preset');
-  if (!detailsEl || !labelEl || !selectorEl || !bgEl || !fgEl || !borderEl || !presetEl) return;
-
-  if (!selection || selection.host !== host) {
-    detailsEl.hidden = true;
-    setPickerStatus('No element selected yet.');
+async function startPicker(options = {}) {
+  const tab = await getActiveTab();
+  if (!tab?.id) {
+    setPickerStatus('No active tab found.', true);
     return;
   }
 
-  const saved = state.elementOverrides?.[host]?.[selection.selector] || {};
-  detailsEl.hidden = false;
-  labelEl.textContent = selection.label || 'Selected element';
-  selectorEl.textContent = selection.selector;
-  bgEl.value = rgbaOrHexToHex(saved.bg || selection.bg || state.theme.surface, '#1a1f2e');
-  fgEl.value = rgbaOrHexToHex(saved.fg || selection.fg || state.theme.fg, '#e5e7eb');
-  borderEl.value = rgbaOrHexToHex(saved.border || selection.border || state.theme.border, '#93c5fd');
-  presetEl.value = detectSelectionPreset(selection, saved, state.theme || DEFAULTS.theme);
-  setColorInputsDisabled(presetEl.value !== 'custom');
-  setPickerStatus(`Picked on ${host}. Adjust colors and apply.`);
-  updatePreview();
+  const response = await chrome.runtime.sendMessage({
+    type: 'start-element-picker',
+    ...options,
+    url: tab.url,
+  });
+
+  if (response?.ok) {
+    setPickerStatus('Picker active on page. Click an element, then save your tweaks.');
+    window.close();
+    return;
+  }
+
+  setPickerStatus(response?.error || 'Could not start picker on this page.', true);
+}
+
+function updateSiteStatus() {
+  const hint = document.getElementById('site-status');
+  if (!hint) return;
+  getActiveTab().then(async (tab) => {
+    if (!tab?.url) { hint.textContent = ''; return; }
+    const state = await getState();
+    const host = getHostname(tab.url);
+    const overridden = Object.prototype.hasOwnProperty.call(state.siteOverrides || {}, host);
+    if (overridden) {
+      const siteOn = state.siteOverrides[host];
+      hint.textContent = siteOn ? `Site enabled (${host})` : `Site disabled (${host})`;
+    } else {
+      hint.textContent = '';
+    }
+  });
+}
+
+async function renderRules() {
+  const tab = await getActiveTab();
+  const list = document.getElementById('rule-list');
+  const clearBtn = document.getElementById('clear-rules');
+  if (!list || !tab?.url) return;
+
+  const response = await chrome.runtime.sendMessage({
+    type: 'get-element-rules',
+    url: tab.url,
+  });
+
+  const rules = response?.rules || [];
+  list.innerHTML = '';
+  if (clearBtn) clearBtn.hidden = rules.length === 0;
+
+  if (!rules.length) {
+    return;
+  }
+
+  for (const rule of rules) {
+    const item = document.createElement('div');
+    item.className = 'rule-item';
+
+    const copy = document.createElement('div');
+    copy.className = 'rule-copy';
+    const name = document.createElement('span');
+    name.className = 'rule-name';
+    name.textContent = rule.name || rule.selector;
+    copy.appendChild(name);
+
+    const actions = document.createElement('div');
+    actions.className = 'rule-actions';
+
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'btn-secondary';
+    edit.textContent = 'Edit';
+    edit.addEventListener('click', () => startPicker({ ruleId: rule.id }));
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'btn-ghost';
+    remove.textContent = 'Delete';
+    remove.addEventListener('click', async () => {
+      await chrome.runtime.sendMessage({
+        type: 'delete-element-rule',
+        ruleId: rule.id,
+        url: tab.url,
+      });
+      if (tab.id) {
+        chrome.tabs.sendMessage(tab.id, { type: 'refresh-element-rules' }).catch(() => {});
+      }
+      await renderRules();
+    });
+
+    actions.append(edit, remove);
+    item.append(copy, actions);
+    list.appendChild(item);
+  }
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
   const enabledEl = document.getElementById('enabled');
   const toggleSiteEl = document.getElementById('toggle-site');
   const pickElementEl = document.getElementById('pick-element');
-  const applyElementStyleEl = document.getElementById('apply-element-style');
-  const clearElementStyleEl = document.getElementById('clear-element-style');
-  const presetEl = document.getElementById('picker-preset');
-  const pickerInputs = ['picker-bg', 'picker-fg', 'picker-border']
-    .map((id) => document.getElementById(id))
-    .filter(Boolean);
+  const adjustElementEl = document.getElementById('adjust-element');
+  const clearRulesEl = document.getElementById('clear-rules');
 
   const state = await getState();
   enabledEl.checked = !!state.enabled;
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  const host = getTabHost(tab?.url);
-  renderSelection(state.pickerSelection, state, host);
 
-  if (!host) {
+  const tab = await getActiveTab();
+  if (!getTabHost(tab?.url)) {
     pickElementEl.disabled = true;
+    adjustElementEl.disabled = true;
     setPickerStatus('Element picker is only available on normal web pages.');
   }
-
-  pickerInputs.forEach((input) => input.addEventListener('input', updatePreview));
-  presetEl?.addEventListener('change', async () => {
-    const freshState = await getState();
-    if (presetEl.value === 'custom') {
-      setColorInputsDisabled(false);
-      updatePreview();
-      return;
-    }
-
-    if (presetEl.value === 'auto') {
-      setColorInputsDisabled(true);
-      updatePreview();
-      return;
-    }
-
-    setColorInputsDisabled(true);
-    applyPresetToInputs(presetEl.value, freshState.theme || DEFAULTS.theme);
-    updatePreview();
-  });
 
   enabledEl.addEventListener('change', async () => {
     await setEnabled(enabledEl.checked);
   });
 
   toggleSiteEl.addEventListener('click', async () => {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id) return;
-    const response = await chrome.runtime.sendMessage({ type: 'toggle-site', url: tab.url });
-    if (response?.ok) {
-      try {
-        await ensureContentScript(tab);
-        await chrome.tabs.sendMessage(tab.id, { type: 'refresh-dark-mode' });
-      } catch {
-        setPickerStatus('Extension could not reach this page.');
-      }
-    }
-  });
-
-  pickElementEl?.addEventListener('click', async () => {
-    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const activeTab = await getActiveTab();
     if (!activeTab?.id) return;
-    try {
-      await ensureContentScript(activeTab);
-      await chrome.tabs.sendMessage(activeTab.id, { type: 'start-element-picker' });
-    } catch {
-      setPickerStatus('Picker is unavailable on this page.');
-      return;
+    const response = await chrome.runtime.sendMessage({ type: 'toggle-site', url: activeTab.url });
+    if (response?.ok) {
+      chrome.tabs.sendMessage(activeTab.id, { type: 'refresh-dark-mode' }).catch(() => {});
+      updateSiteStatus();
     }
-    window.close();
   });
 
-  applyElementStyleEl?.addEventListener('click', async () => {
-    const freshState = await getState();
-    const selection = freshState.pickerSelection;
-    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!selection || !activeTab?.id) return;
+  pickElementEl.addEventListener('click', () => startPicker({ useLastTarget: false }));
+  adjustElementEl.addEventListener('click', () => startPicker({ useLastTarget: true }));
 
-    if (presetEl?.value === 'auto') {
-      await chrome.runtime.sendMessage({ type: 'clear-element-override', selection });
-      try {
-        await ensureContentScript(activeTab);
-        await chrome.tabs.sendMessage(activeTab.id, { type: 'refresh-element-overrides' });
-      } catch {
-        setPickerStatus('Override saved, but this page is not reachable right now.');
-        return;
-      }
-      setPickerStatus('Auto-detect restored for this element.');
-      renderSelection(selection, await getState(), host);
-      return;
+  clearRulesEl.addEventListener('click', async () => {
+    const activeTab = await getActiveTab();
+    if (!activeTab?.url) return;
+    await chrome.runtime.sendMessage({ type: 'clear-element-rules', url: activeTab.url });
+    if (activeTab.id) {
+      chrome.tabs.sendMessage(activeTab.id, { type: 'refresh-element-rules' }).catch(() => {});
     }
-
-    if (presetEl && presetEl.value !== 'custom') {
-      applyPresetToInputs(presetEl.value, freshState.theme || DEFAULTS.theme);
-    }
-
-    await chrome.runtime.sendMessage({
-      type: 'save-element-override',
-      selection,
-      colors: {
-        bg: document.getElementById('picker-bg')?.value,
-        fg: document.getElementById('picker-fg')?.value,
-        border: document.getElementById('picker-border')?.value,
-      },
-    });
-    try {
-      await ensureContentScript(activeTab);
-      await chrome.tabs.sendMessage(activeTab.id, { type: 'refresh-element-overrides' });
-    } catch {
-      setPickerStatus('Override saved, but this page is not reachable right now.');
-      return;
-    }
-    setPickerStatus('Override applied on this site.');
-    renderSelection(selection, await getState(), host);
+    await renderRules();
   });
 
-  clearElementStyleEl?.addEventListener('click', async () => {
-    const freshState = await getState();
-    const selection = freshState.pickerSelection;
-    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!selection || !activeTab?.id) return;
-
-    await chrome.runtime.sendMessage({ type: 'clear-element-override', selection });
-    try {
-      await ensureContentScript(activeTab);
-      await chrome.tabs.sendMessage(activeTab.id, { type: 'refresh-element-overrides' });
-    } catch {
-      setPickerStatus('Override cleared, but this page is not reachable right now.');
-      return;
-    }
-    setPickerStatus('Override cleared for this element.');
-    renderSelection(selection, await getState(), host);
-  });
+  updateSiteStatus();
+  await renderRules();
 });

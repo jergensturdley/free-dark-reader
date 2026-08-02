@@ -8,19 +8,19 @@
   const SITE_ATTR = 'data-free-dark-mode-site';
   const MIXED_SURFACE_ATTR = 'data-free-dark-mode-mixed-surface';
   const TAG_SURFACE_ATTR = 'data-free-dark-mode-tag';
-  const CUSTOM_OVERRIDE_ATTR = 'data-free-dark-mode-custom';
-  const PICKER_OVERLAY_ID = 'free-dark-mode-picker-overlay';
 
-  const SITE_FIXES = {
-    'alternativeto.net': {
-      forceLightMode: true,
-      useDirectDarkening: true,
-    },
+  // Sites where the built-in mixed-mode detection struggles and needs help.
+  // Optional keys: mixedBoost, forceLightMode, mixedSurfaceSelectors.
+  const SITE_PROFILES = {
+    'alternativeto.net': { mixedBoost: true },
   };
 
+  const DEFAULT_THEME = FDM_DEFAULTS.theme;
+
+  const MEDIA_SELECTOR = 'img, video, canvas, picture, embed, object, iframe, svg image';
+
+  let currentTheme = { ...DEFAULT_THEME };
   let hasRevealedPage = false;
-  let siteElementOverrides = {};
-  let pickerCleanup = null;
   let pageObserver = null;
   let modeTimerIds = [];
   let isApplyingInternalStyles = false;
@@ -31,363 +31,38 @@
   // background hasn't changed, preventing repeated attribute churn on SPAs.
   const mixedSurfaceCache = new WeakMap();
 
+  function getHost(url) {
+    try {
+      return new URL(url).hostname.replace(/^www\./i, '').toLowerCase();
+    } catch {
+      return location.hostname.replace(/^www\./i, '').toLowerCase();
+    }
+  }
+
+  function getSiteProfile() {
+    return SITE_PROFILES[getHost(location.href)] || null;
+  }
+
   function isAlternativeToSite() {
     return getHost(location.href) === 'alternativeto.net';
   }
 
-  function findOpaqueBackgroundOwner(el) {
-    let node = el;
-    while (node && node.nodeType === 1) {
-      const bg = parseRgba(getComputedStyle(node).backgroundColor);
-      if (bg && bg.a > 0.85) return { element: node, bg };
-      node = node.parentElement;
+  function isRestrictedPage() {
+    const protocol = location.protocol;
+    if (protocol === 'chrome:' || protocol === 'chrome-extension:' || protocol === 'edge:' || protocol === 'devtools:') {
+      return true;
     }
-    return null;
-  }
-
-  function toCssColor(color, fallback) {
-    if (typeof color === 'string' && color.trim()) return color;
-    return fallback;
-  }
-
-  function runWithInternalStyleGuard(fn) {
-    isApplyingInternalStyles = true;
-    try {
-      fn();
-    } finally {
-      isApplyingInternalStyles = false;
+    if (protocol === 'about:' || protocol === 'moz-extension:' || protocol === 'view-source:') {
+      return true;
     }
+    return false;
   }
 
-  function performRestylePass() {
-    const mode = document.documentElement.getAttribute(MODE_ATTR);
-    if (mode === 'mixed' || isAlternativeToSite()) {
-      markMixedSurfaces();
-      applyDirectDarkening();
-    }
-    applyElementOverrides();
-  }
-
-  // Restyle debounce: microtask is too eager for heavy mixed-surface scans on
-  // large pages triggered by MutationObserver burst. Use a short timer instead
-  // so many rapid mutations collapse into a single pass.
-  const RESTYLE_DEBOUNCE_MS = 120;
-  let restyleTimer = null;
-
-  function queueRestylePass() {
-    if (restyleQueued || isApplyingInternalStyles) return;
-    restyleQueued = true;
-    const mode = document.documentElement.getAttribute(MODE_ATTR);
-    const isCheap = mode === 'light' || mode === 'dark';
-    if (isCheap) {
-      // Light and dark modes only need a cheap element-override pass — microtask is fine.
-      queueMicrotask(() => {
-        restyleQueued = false;
-        runWithInternalStyleGuard(() => performRestylePass());
-      });
-    } else {
-      // Mixed mode scans the whole DOM; debounce to avoid layout thrash.
-      if (restyleTimer) clearTimeout(restyleTimer);
-      restyleTimer = setTimeout(() => {
-        restyleQueued = false;
-        restyleTimer = null;
-        runWithInternalStyleGuard(() => performRestylePass());
-      }, RESTYLE_DEBOUNCE_MS);
-    }
-  }
-
-  function clearElementOverrides() {
-    runWithInternalStyleGuard(() => {
-      document.querySelectorAll(`[${CUSTOM_OVERRIDE_ATTR}="on"]`).forEach((el) => {
-        if (!(el instanceof HTMLElement)) return;
-        el.style.removeProperty('background-color');
-        el.style.removeProperty('color');
-        el.style.removeProperty('border-color');
-        el.removeAttribute(CUSTOM_OVERRIDE_ATTR);
-      });
-    });
-  }
-
-  function applyElementOverrides() {
-    clearElementOverrides();
-
-    runWithInternalStyleGuard(() => {
-      for (const [selector, colors] of Object.entries(siteElementOverrides || {})) {
-        let nodes;
-        try {
-          nodes = document.querySelectorAll(selector);
-        } catch {
-          continue;
-        }
-
-        nodes.forEach((el) => {
-          if (!(el instanceof HTMLElement)) return;
-          el.setAttribute(CUSTOM_OVERRIDE_ATTR, 'on');
-          el.style.setProperty('background-color', toCssColor(colors.bg, currentTheme.surface), 'important');
-          el.style.setProperty('color', toCssColor(colors.fg, currentTheme.fg), 'important');
-          el.style.setProperty('border-color', toCssColor(colors.border, currentTheme.border), 'important');
-        });
-      }
-    });
-  }
-
-  function describeElement(el) {
-    const tag = el.tagName.toLowerCase();
-    const text = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40);
-    const className = typeof el.className === 'string' ? el.className.trim().split(/\s+/).slice(0, 2).join('.') : '';
-    if (text) return `${tag}${className ? `.${className}` : ''} — ${text}`;
-    if (className) return `${tag}.${className}`;
-    if (el.id) return `${tag}#${el.id}`;
-    return tag;
-  }
-
-  // Regex for class names generated by CSS-in-JS / hashed tooling — these are
-  // unstable across deploys and must be excluded from saved selectors.
-  const UNSTABLE_CLASS_RE = /^([a-z]{0,3}[0-9]{3,}|[a-z0-9]{7,}[-_][a-z0-9]+|css-[a-z0-9]+)$/i;
-
-  function selectorSegment(el) {
-    const tag = el.tagName.toLowerCase();
-    if (el.id) return `${tag}#${CSS.escape(el.id)}`;
-
-    // Prefer stable semantic attributes over class names
-    const role = el.getAttribute('role');
-    if (role && /^(main|navigation|banner|contentinfo|complementary|form|search|region|dialog|menu|menuitem|listbox|option|tree|treeitem|tab|tabpanel|article|list|listitem|group|toolbar|tooltip)$/.test(role)) {
-      let segment = `${tag}[role="${role}"]`;
-      if (el.parentElement) {
-        const siblings = Array.from(el.parentElement.children).filter((n) => n.getAttribute('role') === role);
-        if (siblings.length > 1) segment += `:nth-of-type(${Array.from(el.parentElement.children).indexOf(el) + 1})`;
-      }
-      return segment;
-    }
-
-    // Stable data-* attributes (e.g. data-testid, data-component, data-block)
-    const stableDataAttr = ['data-testid', 'data-id', 'data-key', 'data-component', 'data-block', 'data-section']
-      .find((attr) => el.hasAttribute(attr));
-    if (stableDataAttr) return `${tag}[${stableDataAttr}="${CSS.escape(el.getAttribute(stableDataAttr))}"]`;
-
-    // Stable aria attributes
-    const ariaLabel = el.getAttribute('aria-label');
-    if (ariaLabel && ariaLabel.length < 40) return `${tag}[aria-label="${CSS.escape(ariaLabel)}"]`;
-
-    // Filter out state tokens and unstable generated class names
-    const classes = typeof el.className === 'string'
-      ? el.className.trim().split(/\s+/).filter(
-          (name) => name
-            && !/^(active|selected|hover|focus|open|disabled|visible|hidden|show|is-|has-)$/i.test(name)
-            && !UNSTABLE_CLASS_RE.test(name)
-        ).slice(0, 2)
-      : [];
-    let segment = tag;
-    if (classes.length) {
-      segment += classes.map((name) => `.${CSS.escape(name)}`).join('');
-    }
-
-    if (el.parentElement) {
-      const siblings = Array.from(el.parentElement.children).filter((node) => node.tagName === el.tagName);
-      if (siblings.length > 1) {
-        segment += `:nth-of-type(${siblings.indexOf(el) + 1})`;
-      }
-    }
-
-    return segment;
-  }
-
-  function buildElementSelector(el) {
-    const segments = [];
-    let node = el;
-    while (node && node.nodeType === 1 && segments.length < 6) {
-      segments.unshift(selectorSegment(node));
-      if (node.id || node.getAttribute('data-testid') || node.getAttribute('data-id')) break;
-      node = node.parentElement;
-    }
-    return segments.join(' > ');
-  }
-
-  function getElementDisplayColors(el) {
-    const style = getComputedStyle(el);
-    const owner = findOpaqueBackgroundOwner(el);
-    return {
-      bg: owner ? styleColorToHex(owner.bg) : currentTheme.surface,
-      fg: styleColorToHex(parseRgba(style.color)) || currentTheme.fg,
-      border: styleColorToHex(parseRgba(style.borderTopColor)) || currentTheme.border,
-    };
-  }
-
-  function styleColorToHex(color) {
-    if (!color) return null;
-    const value = typeof color === 'string' ? parseRgba(color) : color;
-    if (!value) return null;
-    const toHex = (num) => Number(num).toString(16).padStart(2, '0');
-    return `#${toHex(value.r)}${toHex(value.g)}${toHex(value.b)}`;
-  }
-
-  function stopPickerMode() {
-    if (pickerCleanup) {
-      pickerCleanup();
-      pickerCleanup = null;
-    }
-  }
-
-  function clearScheduledModeChecks() {
-    for (const timerId of modeTimerIds) {
-      clearTimeout(timerId);
-    }
-    modeTimerIds = [];
-  }
-
-  async function refreshElementOverrides() {
-    const { elementOverrides, theme } = await chrome.runtime.sendMessage({ type: 'get-state' });
-    const host = getHost(location.href);
-    siteElementOverrides = { ...(elementOverrides?.[host] || {}) };
-    setTheme(theme);
-    applyElementOverrides();
-  }
-
-  function startPickerMode() {
-    stopPickerMode();
-
-    const overlay = document.createElement('div');
-    overlay.id = PICKER_OVERLAY_ID;
-    overlay.style.position = 'fixed';
-    overlay.style.zIndex = '2147483647';
-    overlay.style.pointerEvents = 'none';
-    overlay.style.border = '2px solid #7dd3fc';
-    overlay.style.background = 'rgba(125, 211, 252, 0.12)';
-    overlay.style.borderRadius = '8px';
-    overlay.style.boxSizing = 'border-box';
-    overlay.style.left = '-9999px';
-    overlay.style.top = '-9999px';
-    document.documentElement.appendChild(overlay);
-
-    const updateOverlay = (target) => {
-      if (!(target instanceof HTMLElement)) return;
-      const rect = target.getBoundingClientRect();
-      overlay.style.left = `${rect.left}px`;
-      overlay.style.top = `${rect.top}px`;
-      overlay.style.width = `${rect.width}px`;
-      overlay.style.height = `${rect.height}px`;
-    };
-
-    const onMove = (event) => {
-      const target = event.target;
-      if (target instanceof HTMLElement && target !== overlay) {
-        updateOverlay(target);
-      }
-    };
-
-    const finish = () => {
-      document.removeEventListener('mousemove', onMove, true);
-      document.removeEventListener('click', onClick, true);
-      document.removeEventListener('keydown', onKeyDown, true);
-      overlay.remove();
-      document.documentElement.style.removeProperty('cursor');
-    };
-
-    const onClick = async (event) => {
-      const target = event.target;
-      if (!(target instanceof HTMLElement) || target === overlay) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-
-      const selection = {
-        host: getHost(location.href),
-        selector: buildElementSelector(target),
-        label: describeElement(target),
-        ...getElementDisplayColors(target),
-      };
-
-      await chrome.runtime.sendMessage({ type: 'set-picker-selection', selection });
-      finish();
-      pickerCleanup = null;
-    };
-
-    const onKeyDown = (event) => {
-      if (event.key === 'Escape') {
-        finish();
-        pickerCleanup = null;
-      }
-    };
-
-    document.documentElement.style.setProperty('cursor', 'crosshair', 'important');
-    document.addEventListener('mousemove', onMove, true);
-    document.addEventListener('click', onClick, true);
-    document.addEventListener('keydown', onKeyDown, true);
-
-    pickerCleanup = finish;
-  }
-
-  function applyDirectDarkening() {
-    const host = getHost(location.href);
-    const siteFix = SITE_FIXES[host];
-    if (!siteFix?.useDirectDarkening) return;
-
-    const elements = document.querySelectorAll('main, article, section, div, li, form, aside, dialog, a, button, span');
-    const darkened = new Set();
-    const lightnessThreshold = (currentTheme.detectLightness ?? DEFAULT_THEME.detectLightness) / 100;
-
-    runWithInternalStyleGuard(() => {
-      elements.forEach((el) => {
-        if (!(el instanceof HTMLElement)) return;
-        if (el === document.body || el === document.documentElement) return;
-        const isTagLike = currentTheme.detectTags && isPotentialTagElement(el);
-
-        const rect = el.getBoundingClientRect();
-        if (!isTagLike && (rect.width < 120 || rect.height < 48)) return;
-        if (isTagLike && (rect.width < 28 || rect.height < 20)) return;
-
-        const owner = findOpaqueBackgroundOwner(el);
-        if (!owner) return;
-
-        const { element, bg } = owner;
-        if (!(element instanceof HTMLElement)) return;
-        if (darkened.has(element)) return;
-
-        if (luminance(bg) > lightnessThreshold) {
-          darkened.add(element);
-          element.setAttribute(MIXED_SURFACE_ATTR, 'on');
-          if (isTagLike || isPotentialTagElement(element)) {
-            element.setAttribute(TAG_SURFACE_ATTR, 'on');
-            element.style.setProperty('background-color', 'var(--ldr-tag-bg, rgba(147, 197, 253, 0.18))', 'important');
-            element.style.setProperty('color', 'var(--ldr-tag-fg, #dbeafe)', 'important');
-            element.style.setProperty('border-color', 'var(--ldr-tag-border, rgba(147, 197, 253, 0.34))', 'important');
-          } else {
-            element.style.setProperty('background-color', 'var(--ldr-surface, rgba(255, 255, 255, 0.06))', 'important');
-            element.style.setProperty('color', 'var(--ldr-fg, #e5e7eb)', 'important');
-            element.style.setProperty('border-color', 'var(--ldr-border, rgba(255, 255, 255, 0.14))', 'important');
-          }
-        }
-      });
-    });
-  }
-
-  const DEFAULT_THEME = {
-    brightness: 92,
-    contrast: 102,
-    sepia: 4,
-    grayscale: 0,
-    hue: 0,
-    bg: '#111827',
-    fg: '#e5e7eb',
-    link: '#93c5fd',
-    border: 'rgba(255, 255, 255, 0.14)',
-    surface: 'rgba(255, 255, 255, 0.06)',
-    tagBg: 'rgba(147, 197, 253, 0.18)',
-    tagFg: '#dbeafe',
-    tagBorder: 'rgba(147, 197, 253, 0.34)',
-    detectLightness: 58,
-    detectOpacity: 60,
-    detectTags: true
-  };
-
-  let currentTheme = { ...DEFAULT_THEME };
-
-  function getHost(url) {
-    try {
-      return new URL(url).hostname;
-    } catch {
-      return location.hostname;
-    }
+  function shouldRun() {
+    if (isRestrictedPage()) return false;
+    // Avoid double-filtering when all_frames is off; top frame owns page styling.
+    if (window !== window.top) return false;
+    return true;
   }
 
   // ---------------------------------------------------------------------------
@@ -414,7 +89,6 @@
     return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
   }
 
-  // Walk up the DOM to find the first element with an opaque background.
   function effectiveBackground(el) {
     let node = el;
     while (node && node.nodeType === 1) {
@@ -423,6 +97,22 @@
       node = node.parentElement;
     }
     return null;
+  }
+
+  function filterChain() {
+    return `brightness(var(--ldr-brightness, 95%))
+            contrast(var(--ldr-contrast, 100%))
+            sepia(var(--ldr-sepia, 3%))
+            grayscale(var(--ldr-grayscale, 0%))
+            hue-rotate(var(--ldr-hue, 0deg))`;
+  }
+
+  function inverseFilterChain() {
+    return `brightness(var(--ldr-inv-brightness, 105.26%))
+            contrast(var(--ldr-inv-contrast, 100%))
+            sepia(0%)
+            grayscale(0%)
+            hue-rotate(calc(-1 * var(--ldr-hue, 0deg)))`;
   }
 
   function isPotentialTagElement(el) {
@@ -456,25 +146,21 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Dark-page detection — layered heuristics (strongest signal first)
+  // Dark-page detection
   // ---------------------------------------------------------------------------
 
   function hasExplicitDarkHint() {
     const html = document.documentElement;
     const body = document.body;
 
-    // 1. Explicit data attributes used by GitHub, VS Code web, etc.
     const dataColorMode = html.getAttribute('data-color-mode');
     if (dataColorMode === 'dark' || dataColorMode === 'auto') {
-      // 'auto' means "follow OS"; if OS is dark, the page is dark too
       const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
       if (dataColorMode === 'dark' || (dataColorMode === 'auto' && prefersDark)) return true;
     }
 
-    // 2. Common theme data attributes — extended to cover more frameworks:
-    // Tailwind (data-theme), Bootstrap 5 (data-bs-theme), Mantine, Radix,
-    // shadcn/ui (data-theme), Next.js next-themes (data-theme on <html>),
-    // Chakra UI (data-theme), Ant Design (data-theme), Vuetify (data-theme)
+    // Common theme data attributes: Tailwind, Bootstrap 5, Mantine, Radix,
+    // shadcn/ui, next-themes, Chakra UI, Ant Design, Vuetify.
     const themeAttrs = [
       html.getAttribute('data-theme'),
       body ? body.getAttribute('data-theme') : null,
@@ -487,7 +173,7 @@
     ].filter(Boolean).join(' ');
     if (/\b(dark|night|dim)\b/i.test(themeAttrs)) return true;
 
-    // 3. Common dark-mode CSS classes on <html> or <body> — extended
+    // Common dark-mode CSS classes on <html> or <body>
     const classTokens = [
       html.className,
       body ? body.className : '',
@@ -496,13 +182,11 @@
 
     if (document.querySelector('meta[name="darkreader-lock"]')) return true;
 
-    // 4. <meta name="color-scheme" content="dark"> or "dark light"
     const metaCS = document.querySelector(
       'meta[name="color-scheme"], meta[name="supported-color-schemes"]'
     );
     if (metaCS && /\bdark\b/i.test(metaCS.getAttribute('content') || '')) return true;
 
-    // 5. Computed color-scheme on :root
     const computedCS = getComputedStyle(html).colorScheme || '';
     if (/\bdark\b/i.test(computedCS)) return true;
 
@@ -559,26 +243,40 @@
     return null;
   }
 
-  // Returns 'dark' | 'light' | 'mixed'.
-  // 'mixed' = dark shell with significant light content islands (e.g. alternativeto.net).
-  // 'dark'  = already-dark page — do nothing.
-  // 'light' = light/neutral page — apply darkening filter.
-  function detectPageMode() {
-    const host = getHost(location.href);
-    const siteFix = SITE_FIXES[host];
-    if (siteFix?.forceLightMode) {
-      return 'light';
-    }
-
-    if (isYunoHostSite()) return 'mixed';
-
-    if (hasExplicitDarkHint()) return 'dark';
-    if (isAppOrCanvasPage()) return 'dark';
-
+  function sampleViewport({ rows = 16, cols = 20 } = {}) {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const viewportArea = vw * vh;
+    let lightHits = 0;
+    let darkHits = 0;
+    let validHits = 0;
 
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        const x = (col + 0.5) * (vw / cols);
+        const y = (row + 0.5) * (vh / rows);
+        const el = document.elementFromPoint(x, y);
+        if (!el || el === document.documentElement) continue;
+
+        const bg = effectiveBackground(el);
+        if (!bg || bg.a < 0.35) continue;
+        validHits++;
+        if (luminance(bg) > 0.40) lightHits++;
+        else if (luminance(bg) < 0.22) darkHits++;
+      }
+    }
+
+    return {
+      viewportArea,
+      validHits,
+      lightHits,
+      darkHits,
+      lightRatio: validHits > 0 ? lightHits / validHits : 0,
+      darkRatio: validHits > 0 ? darkHits / validHits : 0,
+    };
+  }
+
+  function shellLooksDark(viewportArea) {
     const alwaysCheck = [document.documentElement, document.body].filter(Boolean);
     const sizedCandidates = [
       document.querySelector('main'),
@@ -586,17 +284,31 @@
       document.querySelector('#app'),
       document.querySelector('#root'),
       document.querySelector('#__next'),
+      document.querySelector('#content'),
+      document.querySelector('.main-content'),
+      document.querySelector('[class*="content"]'),
+      document.querySelector('[class*="layout"]'),
+      document.querySelector('[class*="page"]'),
     ].filter((el) => {
       if (!el) return false;
       const r = el.getBoundingClientRect();
       return r.width * r.height >= viewportArea * 0.1;
     });
 
-    const shellCandidates = [...new Set([...alwaysCheck, ...sizedCandidates])];
+    // Also check the outermost visible wrapper for sites that put
+    // content in a container rather than body/main.
+    const firstVisibleChild = document.body?.firstElementChild;
+    if (firstVisibleChild && !alwaysCheck.includes(firstVisibleChild)) {
+      const r = firstVisibleChild.getBoundingClientRect();
+      if (r.width * r.height >= viewportArea * 0.1) {
+        sizedCandidates.push(firstVisibleChild);
+      }
+    }
 
+    const shellCandidates = [...new Set([...alwaysCheck, ...sizedCandidates])];
     let darkShellVotes = 0;
     let shellTotal = 0;
-    
+
     // Check if background color was set to #111827 by OUR "initializing" state.
     // If so, it will've poisoned the luminance detection.
     const isOurInit = document.documentElement.getAttribute(ROOT_ATTR) === 'initializing';
@@ -605,43 +317,52 @@
       const style = getComputedStyle(el);
       const bg = parseRgba(style.backgroundColor);
       if (!bg || bg.a < 0.85) continue;
-      
+
       // Ignore background colors matching our own injected "initializing" background
       if (isOurInit && bg.r === 17 && bg.g === 24 && bg.b === 39) continue;
-      
+
       shellTotal++;
-      if (luminance(bg) < 0.22) darkShellVotes++;
+      if (luminance(bg) < 0.25) darkShellVotes++;
     }
 
-    const shellIsDark = shellTotal > 0 && darkShellVotes / shellTotal >= 0.6;
-    if (!shellIsDark) return 'light';
-
-
-    // Shell is dark. Now check if there are significant light-background content
-    // islands. Sample a grid of points across the viewport and count light hits.
-    const SAMPLES = 12;
-    let lightHits = 0;
-    let validHits = 0;
-
-    for (let row = 0; row < SAMPLES; row++) {
-      for (let col = 0; col < SAMPLES; col++) {
-        const x = (col + 0.5) * (vw / SAMPLES);
-        const y = (row + 0.5) * (vh / SAMPLES);
-        const el = document.elementFromPoint(x, y);
-        if (!el || el === document.documentElement || el === document.body) continue;
-        const bg = parseRgba(getComputedStyle(el).backgroundColor);
-        if (!bg || bg.a < 0.85) continue;
-        validHits++;
-        if (luminance(bg) > 0.5) lightHits++;
-      }
-    }
-
-    // If more than 10% of sampled content points are light, treat as mixed.
-    // Lowered threshold from 20% to catch smaller light portals on dark backgrounds.
-    if (validHits > 0 && lightHits / validHits > 0.1) return 'mixed';
-
-    return 'dark';
+    return shellTotal > 0 && darkShellVotes / shellTotal >= 0.4;
   }
+
+  // Returns 'dark' | 'light' | 'mixed'.
+  // 'mixed' = dark shell with significant light content islands (e.g. alternativeto.net).
+  // 'dark'  = already-dark page — do nothing.
+  // 'light' = light/neutral page — apply darkening filter.
+  function detectPageMode() {
+    const siteProfile = getSiteProfile();
+    if (siteProfile?.forceLightMode) return 'light';
+    if (isYunoHostSite()) return 'mixed';
+    if (isAppOrCanvasPage()) return 'dark';
+
+    const sample = sampleViewport();
+    const { lightRatio, darkRatio, validHits, viewportArea } = sample;
+
+    if (validHits > 0 && lightRatio >= 0.50) return 'light';
+
+    const shellIsDark = shellLooksDark(viewportArea);
+    const hasLightIslands = validHits > 0 && lightRatio >= 0.08;
+    const hasExplicitDark = hasExplicitDarkHint();
+
+    // Site-specific boost: lower the bar for mixed mode on known tricky sites.
+    const mixedBoost = !!siteProfile?.mixedBoost;
+
+    if (shellIsDark && hasLightIslands) return 'mixed';
+    if (mixedBoost && shellIsDark && lightRatio > 0.04) return 'mixed';
+    if (hasExplicitDark && !hasLightIslands) return 'dark';
+    if (hasExplicitDark && lightRatio < 0.08 && darkRatio > 0.55) return 'dark';
+    if (hasLightIslands) return 'mixed';
+    if (validHits > 0 && lightRatio < 0.10 && darkRatio > 0.40) return 'dark';
+
+    return 'light';
+  }
+
+  // ---------------------------------------------------------------------------
+  // Mixed-surface marking
+  // ---------------------------------------------------------------------------
 
   function clearMixedSurfaces() {
     document.querySelectorAll(`[${MIXED_SURFACE_ATTR}="on"]`).forEach((el) => {
@@ -659,10 +380,9 @@
     const mode = document.documentElement.getAttribute(MODE_ATTR);
     if (mode !== 'mixed' && !isAlternativeToSite()) return;
 
-    const host = getHost(location.href);
-    const siteFix = SITE_FIXES[host];
-    if (siteFix?.mixedSurfaceSelectors?.length) {
-      document.querySelectorAll(siteFix.mixedSurfaceSelectors.join(', ')).forEach((el) => {
+    const siteProfile = getSiteProfile();
+    if (siteProfile?.mixedSurfaceSelectors?.length) {
+      document.querySelectorAll(siteProfile.mixedSurfaceSelectors.join(', ')).forEach((el) => {
         if (!(el instanceof HTMLElement)) return;
         el.setAttribute(MIXED_SURFACE_ATTR, 'on');
         const block = el.closest('article, section, li, div');
@@ -720,22 +440,45 @@
   }
 
   // ---------------------------------------------------------------------------
-  // CSS injection — minimal, non-destructive, 3-mode
+  // Restyle scheduling
   // ---------------------------------------------------------------------------
-  //
-  //  'light'  — clearly light page. Single filter on <html> darkens the whole
-  //             page. Media elements get the inverse filter to stay natural.
-  //             Structural containers and neutral form fields get explicit
-  //             dark overrides. Buttons untouched (semantic color).
-  //
-  //  'dark'   — already-dark page (GitHub, VS Code web, etc.). TRUE NO-OP.
-  //             No filters, no color overrides, no color-scheme forcing.
-  //             The site renders entirely on its own.
-  //
-  //  'mixed'  — dark shell with light content islands (alternativeto.net).
-  //             invert(1) hue-rotate(180deg) on <html> is the only CSS-only
-  //             technique that flips dark→light and light→dark simultaneously.
-  //             Media elements re-inverted back. Tradeoff: brand colors shift.
+
+  function runWithInternalStyleGuard(fn) {
+    isApplyingInternalStyles = true;
+    try {
+      fn();
+    } finally {
+      isApplyingInternalStyles = false;
+    }
+  }
+
+  function performRestylePass() {
+    markMixedSurfaces();
+  }
+
+  // Restyle debounce: microtask is too eager for heavy mixed-surface scans on
+  // large pages triggered by MutationObserver burst. Use a short timer instead
+  // so many rapid mutations collapse into a single pass.
+  const RESTYLE_DEBOUNCE_MS = 120;
+  let restyleTimer = null;
+
+  function queueRestylePass() {
+    if (restyleQueued || isApplyingInternalStyles) return;
+    // Only mixed mode (and alternativeto's forced surface pass) needs restyling.
+    const mode = document.documentElement.getAttribute(MODE_ATTR);
+    if (mode !== 'mixed' && !isAlternativeToSite()) return;
+    restyleQueued = true;
+    if (restyleTimer) clearTimeout(restyleTimer);
+    restyleTimer = setTimeout(() => {
+      restyleQueued = false;
+      restyleTimer = null;
+      runWithInternalStyleGuard(() => performRestylePass());
+    }, RESTYLE_DEBOUNCE_MS);
+  }
+
+  // ---------------------------------------------------------------------------
+  // CSS injection — filter-first, contrast-preserving
+  // ---------------------------------------------------------------------------
 
   /**
    * CSP-safe style injection.
@@ -756,18 +499,12 @@
       html[${ROOT_ATTR}="initializing"] body {
         visibility: hidden !important;
       }
-      
+
       html[${ROOT_ATTR}="on"] {
         transition: none !important;
       }
-      
-      /* ── Root ──────────────────────────────────────────────────────────── */
-      /* color-scheme only set in transformed modes so we don't interfere    */
-      /* with dark sites that manage their own native widget styling.        */
-      html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"] {
-        color-scheme: dark !important;
-      }
 
+      html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"],
       html[${ROOT_ATTR}="on"][${MODE_ATTR}="mixed"] {
         color-scheme: dark !important;
       }
@@ -785,42 +522,27 @@
       /* no color-scheme forcing. Let the site render entirely on its own.     */
       html[${ROOT_ATTR}="on"][${MODE_ATTR}="dark"] {}
 
-      /* ── Light-page mode: root-level filter darkens everything ─────────── */
-      /* Single filter on <html> (not body/*) avoids double-filtering and     */
-      /* preserves position:fixed per spec since <html> is the root.          */
       html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"] {
-        filter: brightness(var(--ldr-brightness, 92%))
-                contrast(var(--ldr-contrast, 108%))
-                sepia(var(--ldr-sepia, 4%))
-                grayscale(var(--ldr-grayscale, 0%))
-                hue-rotate(var(--ldr-hue, 0deg)) !important;
+        filter: ${filterChain()} !important;
         background: var(--ldr-bg, #111827) !important;
-        color: var(--ldr-fg, #e5e7eb) !important;
       }
 
-      /* Counteract the html filter on media so images/video stay natural.   */
-      html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"] img,
-      html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"] video,
-      html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"] canvas,
-      html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"] picture,
-      html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"] embed,
-      html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"] object,
-      html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"] iframe {
-        filter: brightness(calc(100% / var(--ldr-brightness, 92%)))
-                contrast(calc(100% / var(--ldr-contrast, 108%)))
-                sepia(0%) grayscale(0%)
-                hue-rotate(calc(-1 * var(--ldr-hue, 0deg))) !important;
+      html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"] body {
+        background-color: var(--ldr-bg, #111827) !important;
       }
 
-      /* ── Mixed-page mode: whole-page inversion ──────────────────────────── */
-      /* For pages with a dark shell but light content islands (alternativeto, */
-      /* some dashboards). invert+hue-rotate flips dark→light and light→dark  */
-      /* simultaneously — the only CSS-only way to darken both regions.       */
-      /* Tradeoff: brand colors shift; acceptable given no JS rewriting.       */
-      html[${ROOT_ATTR}="on"][${MODE_ATTR}="mixed"] {}
+      /* Re-invert media so photos/video look natural after the page filter. */
+      html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"] ${MEDIA_SELECTOR} {
+        filter: ${inverseFilterChain()} !important;
+      }
+
+      html[${ROOT_ATTR}="on"][${MODE_ATTR}="mixed"] {
+        background: var(--ldr-bg, #111827) !important;
+      }
 
       html[${ROOT_ATTR}="on"][${MODE_ATTR}="mixed"] [${MIXED_SURFACE_ATTR}="on"] {
-        background-color: var(--ldr-bg, #111827) !important;
+        filter: ${filterChain()} !important;
+        isolation: isolate;
         color: var(--ldr-fg, #e5e7eb) !important;
         border-color: var(--ldr-border, rgba(255, 255, 255, 0.14)) !important;
         box-shadow: none !important;
@@ -848,6 +570,10 @@
       html[${ROOT_ATTR}="on"][${MODE_ATTR}="mixed"] [${MIXED_SURFACE_ATTR}="on"] a,
       html[${ROOT_ATTR}="on"][${MODE_ATTR}="mixed"] [${MIXED_SURFACE_ATTR}="on"] a:visited {
         color: var(--ldr-link, #93c5fd) !important;
+      }
+
+      html[${ROOT_ATTR}="on"][${MODE_ATTR}="mixed"] [${MIXED_SURFACE_ATTR}="on"] ${MEDIA_SELECTOR} {
+        filter: ${inverseFilterChain()} !important;
       }
 
       html[${ROOT_ATTR}="on"][${MODE_ATTR}="mixed"] [${MIXED_SURFACE_ATTR}="on"] button,
@@ -970,7 +696,7 @@
         box-shadow: none !important;
       }
 
-      /* Re-invert media so photos/video look natural after the page invert.  */
+      /* ── Floating UI (light mode only) ───────────────────────────────────── */
       html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"] :is(dialog, [role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"], [popover]) {
         background-color: var(--ldr-bg, #111827) !important;
         color: var(--ldr-fg, #e5e7eb) !important;
@@ -1022,16 +748,41 @@
       /* ── Selection ───────────────────────────────────────────────────────  */
       html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"] ::selection {
         background: rgba(147, 197, 253, 0.35) !important;
-        color: #fff !important;
+        color: inherit !important;
       }
 
-      /* ── Scrollbar (Webkit, light + mixed mode) ──────────────────────────  */
-      html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"]::-webkit-scrollbar {
+      html[${ROOT_ATTR}="on"]::-webkit-scrollbar {
         background: #1a1f2e;
       }
-      html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"]::-webkit-scrollbar-thumb {
+
+      html[${ROOT_ATTR}="on"]::-webkit-scrollbar-thumb {
         background: rgba(255, 255, 255, 0.18);
         border-radius: 4px;
+      }
+
+      html[${ROOT_ATTR}="on"]::-webkit-scrollbar-thumb:hover {
+        background: rgba(255, 255, 255, 0.28);
+      }
+
+      html[${ROOT_ATTR}="on"]::-webkit-scrollbar-track {
+        background: #13161f;
+      }
+
+      @media (prefers-contrast: more) {
+        html[${ROOT_ATTR}="on"][${MODE_ATTR}="light"],
+        html[${ROOT_ATTR}="on"][${MODE_ATTR}="mixed"] [${MIXED_SURFACE_ATTR}="on"] {
+          filter: brightness(90%) contrast(100%) !important;
+        }
+      }
+
+      @media (forced-colors: active) {
+        html[${ROOT_ATTR}="on"] {
+          filter: none !important;
+        }
+        html[${ROOT_ATTR}="on"] ${MEDIA_SELECTOR},
+        html[${ROOT_ATTR}="on"] [${MIXED_SURFACE_ATTR}="on"] ${MEDIA_SELECTOR} {
+          filter: none !important;
+        }
       }
     `;
 
@@ -1054,7 +805,6 @@
     document.documentElement.appendChild(style);
   }
 
-
   function setTheme(theme) {
     const t = { ...DEFAULT_THEME, ...(theme || {}) };
     currentTheme = t;
@@ -1072,37 +822,41 @@
     root.style.setProperty('--ldr-tag-bg', t.tagBg);
     root.style.setProperty('--ldr-tag-fg', t.tagFg);
     root.style.setProperty('--ldr-tag-border', t.tagBorder);
+
+    const invBrightness = t.brightness > 0 ? (10000 / t.brightness) : 100;
+    const invContrast = t.contrast > 0 ? (10000 / t.contrast) : 100;
+    root.style.setProperty('--ldr-inv-brightness', `${invBrightness}%`);
+    root.style.setProperty('--ldr-inv-contrast', `${invContrast}%`);
   }
+
+  // ---------------------------------------------------------------------------
+  // Mode lifecycle
+  // ---------------------------------------------------------------------------
 
   function setMode(isInitial = false) {
     const currentMode = document.documentElement.getAttribute(MODE_ATTR);
     const newMode = detectPageMode();
 
+    // Sticky modes: once light/mixed is applied, only downgrade to 'dark' on a
+    // strong signal — sampling alone can misread our own darkened page.
     if (!isInitial && newMode === 'dark' && currentMode && currentMode !== 'dark') {
       const strongDarkSignal = hasExplicitDarkHint() || isAppOrCanvasPage();
       if (!strongDarkSignal) return;
     }
-    
-    // Only update and log if the mode actually changed, or if it's the very first detection.
-    // This prevents flickering and redundant console noise.
+
     if (!isInitial && currentMode === newMode) return;
 
-    if (window === window.top) {
-      console.log('[Free Dark Mode] Detected mode:', newMode, 'for', location.hostname || location.href);
-    }
     document.documentElement.setAttribute(MODE_ATTR, newMode);
-    performRestylePass();
-    
-    if (newMode === 'mixed' && window === window.top) {
-      console.log('[Free Dark Mode] Marked', document.querySelectorAll(`[${MIXED_SURFACE_ATTR}="on"]`).length, 'mixed surfaces');
-    }
+    runWithInternalStyleGuard(() => performRestylePass());
   }
 
-  // Defer mode detection until styles are computed. At document_start the DOM
-  // has no CSS applied yet — luminance sampling would always return 'light'.
-  // We set the attribute early (prevents FOUC) but run the actual detection
-  // after DOMContentLoaded + one rAF so computed backgrounds are available.
-  // A second pass fires 800ms later for SPAs / lazy-painted pages.
+  function clearScheduledModeChecks() {
+    for (const timerId of modeTimerIds) {
+      clearTimeout(timerId);
+    }
+    modeTimerIds = [];
+  }
+
   function scheduleSetMode() {
     clearScheduledModeChecks();
 
@@ -1111,22 +865,23 @@
       revealPage();
     };
 
+    const scheduleFollowUps = () => {
+      modeTimerIds.push(setTimeout(() => setMode(), 800));
+      modeTimerIds.push(setTimeout(() => setMode(), 2500));
+      // Extra pass for extremely lazy SPAs that finish rendering after 2.5s
+      modeTimerIds.push(setTimeout(() => setMode(), 4500));
+    };
+
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', () => {
         requestAnimationFrame(runInitialPass);
-        modeTimerIds.push(setTimeout(() => setMode(), 800));
-        modeTimerIds.push(setTimeout(() => setMode(), 2500));
-        // Extra pass for extremely lazy SPAs that finish rendering after 2.5s
-        modeTimerIds.push(setTimeout(() => setMode(), 4500));
+        scheduleFollowUps();
       }, { once: true });
     } else {
       runInitialPass();
-      modeTimerIds.push(setTimeout(() => setMode(), 800));
-      modeTimerIds.push(setTimeout(() => setMode(), 2500));
-      modeTimerIds.push(setTimeout(() => setMode(), 4500));
+      scheduleFollowUps();
     }
   }
-
 
   function observePageChanges() {
     if (pageObserver) {
@@ -1142,6 +897,27 @@
     pageObserver.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
   }
 
+  function clearExtensionState() {
+    clearScheduledModeChecks();
+    if (pageObserver) {
+      pageObserver.disconnect();
+      pageObserver = null;
+    }
+    const root = document.documentElement;
+    root.setAttribute(ROOT_ATTR, 'off');
+    root.removeAttribute(MODE_ATTR);
+    root.removeAttribute(SITE_ATTR);
+    clearMixedSurfaces();
+    for (const prop of [
+      '--ldr-brightness', '--ldr-contrast', '--ldr-sepia', '--ldr-grayscale', '--ldr-hue',
+      '--ldr-bg', '--ldr-fg', '--ldr-link', '--ldr-border', '--ldr-surface',
+      '--ldr-tag-bg', '--ldr-tag-fg', '--ldr-tag-border',
+      '--ldr-inv-brightness', '--ldr-inv-contrast'
+    ]) {
+      root.style.removeProperty(prop);
+    }
+  }
+
   function setEnabled(enabled) {
     injectStyles();
     const root = document.documentElement;
@@ -1149,20 +925,26 @@
     setSiteProfile();
 
     if (!enabled) {
-      root.setAttribute(ROOT_ATTR, 'off');
+      clearExtensionState();
       return;
     }
-    
+
     // Set to initializing BEFORE any async calls or heavy logic
     root.setAttribute(ROOT_ATTR, 'initializing');
-    
+
     root.setAttribute(MODE_ATTR, isYunoHostSite() ? 'mixed' : 'light');
   }
 
+  // Never leave the page hidden if mode detection stalls (slow DOMContentLoaded,
+  // dropped timer, etc.). Reveal with the provisional mode instead.
+  const REVEAL_FAILSAFE_MS = 3000;
+
   async function sync() {
-    // Immediate early-injection before awaiting background state
-    // We don't know yet if enabled=true, so we can't set ROOT_ATTR="initializing" yet.
-    // However, we can inject the CSS which will work once the attribute IS set.
+    if (!shouldRun()) return;
+
+    // Immediate early-injection before awaiting background state.
+    // We don't know yet if enabled=true, so ROOT_ATTR only gets a provisional
+    // "initializing" value; the CSS is inert until the attribute is set.
     injectStyles();
     setSiteProfile();
 
@@ -1172,79 +954,64 @@
       root.setAttribute(MODE_ATTR, isYunoHostSite() ? 'mixed' : 'light');
     }
 
-    const { enabled, siteOverrides, elementOverrides, theme } = await chrome.runtime.sendMessage({ type: 'get-state' });
-    const host = getHost(location.href);
-    const siteEnabled = Object.prototype.hasOwnProperty.call(siteOverrides || {}, host)
-      ? siteOverrides[host]
-      : enabled;
-    siteElementOverrides = { ...(elementOverrides?.[host] || {}) };
-    setTheme(theme);
-    if (siteEnabled) {
-      setEnabled(true);
-      scheduleSetMode();
-      observePageChanges();
-      applyElementOverrides();
-    } else {
-      document.documentElement.setAttribute(ROOT_ATTR, 'off');
+    try {
+      const { enabled, siteOverrides, theme } = await chrome.runtime.sendMessage({ type: 'get-state' });
+      const host = getHost(location.href);
+      const siteEnabled = Object.prototype.hasOwnProperty.call(siteOverrides || {}, host)
+        ? siteOverrides[host]
+        : enabled;
+      setTheme(theme);
+      if (siteEnabled) {
+        setEnabled(true);
+        scheduleSetMode();
+        observePageChanges();
+        setTimeout(() => {
+          if (root.getAttribute(ROOT_ATTR) === 'initializing') revealPage();
+        }, REVEAL_FAILSAFE_MS);
+      } else {
+        clearExtensionState();
+      }
+    } catch {
+      // Background unreachable (restricted frame, extension teardown). Fail
+      // open: clear our attributes so the anti-FOUC rule can't hide the page.
+      clearExtensionState();
     }
   }
 
-  sync();
+  if (shouldRun()) {
+    sync();
 
-  // React to storage changes for immediate updates.
-  // - Quick path: if only `theme` changed, apply it directly via `setTheme()`.
-  // - Otherwise debounce a full `sync()` so content scripts pick up new state.
-  const STORAGE_SYNC_DEBOUNCE = 150;
-  let storageSyncTimer = null;
+    chrome.runtime.onMessage.addListener((message) => {
+      if (message?.type === 'refresh-dark-mode') {
+        sync();
+      }
+    });
 
-  if (chrome?.storage?.onChanged) {
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local') return;
+    // React to storage changes for immediate updates.
+    // - Quick path: if only `theme` changed, apply it directly via `setTheme()`.
+    // - Otherwise debounce a full `sync()` so content scripts pick up new state.
+    const STORAGE_SYNC_DEBOUNCE = 150;
+    let storageSyncTimer = null;
 
-      try {
+    if (chrome?.storage?.onChanged) {
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local') return;
+
         const keys = Object.keys(changes || {});
 
         // Fast path: only theme changed -> update CSS variables immediately
         if (keys.length === 1 && changes.theme) {
-          const newTheme = changes.theme.newValue || DEFAULT_THEME;
-          setTheme(newTheme);
+          setTheme(changes.theme.newValue || DEFAULT_THEME);
           return;
         }
 
-        // Debounce heavier work (overrides, enabled, siteOverrides)
+        // Debounce heavier work (enabled, siteOverrides)
         if (storageSyncTimer) clearTimeout(storageSyncTimer);
         storageSyncTimer = setTimeout(() => {
-          try {
-            sync();
-          } catch (e) {
-            // swallow to avoid noisy console spam in pages
-          }
           storageSyncTimer = null;
+          sync();
         }, STORAGE_SYNC_DEBOUNCE);
-      } catch (e) {
-        // defensive: do a full sync if anything goes wrong
-        try { sync(); } catch (err) {}
-      }
-    });
+      });
+    }
   }
-
-  chrome.runtime.onMessage.addListener((message) => {
-    if (message?.type === 'ping-free-dark-mode') {
-      return true;
-    }
-
-    if (message?.type === 'start-element-picker') {
-      startPickerMode();
-      return;
-    }
-
-    if (message?.type === 'refresh-element-overrides') {
-      refreshElementOverrides();
-      return;
-    }
-
-    if (message?.type === 'refresh-dark-mode') {
-      sync();
-    }
-  });
 })();

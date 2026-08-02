@@ -95,16 +95,8 @@ function applyFilter(rgb, { brightness, contrast, sepia }) {
 }
 
 // ─── Theme ────────────────────────────────────────────────────────────────────
-const theme = {
-  brightness: 92, contrast: 102, sepia: 4, grayscale: 0, hue: 0,
-  bg: '#111827', fg: '#e5e7eb', link: '#93c5fd',
-  border: 'rgba(255, 255, 255, 0.14)',
-  surface: 'rgba(255, 255, 255, 0.06)',
-  tagBg: 'rgba(147, 197, 253, 0.18)',
-  tagFg: '#dbeafe',
-  tagBorder: 'rgba(147, 197, 253, 0.34)',
-  detectLightness: 58, detectOpacity: 60, detectTags: true,
-};
+// Audits the shipped defaults directly so this can never drift from the code.
+const theme = require('../defaults.js').theme;
 
 const bg      = toRgb(theme.bg);
 const surface = toRgb(theme.surface, bg);
