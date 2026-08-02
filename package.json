@@ -1,10 +1,10 @@
 {
   "name": "free-dark-mode",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Privacy-first Chrome extension for local dark mode styling.",
   "scripts": {
-    "test": "node scripts/test-extension.js",
+    "test": "node scripts/test-extension.js && node scripts/contrast-audit.js",
     "generate-icons": "node scripts/generate-icons.js"
   },
   "devDependencies": {

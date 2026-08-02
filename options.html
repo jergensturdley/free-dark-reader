@@ -3,81 +3,270 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Free Dark Mode — Settings</title>
     <link rel="stylesheet" href="options.css" />
   </head>
   <body>
-    <main>
-      <h1>Free Dark Mode Settings</h1>
-
-      <section>
-        <h2>General</h2>
-        <label style="font-weight: bold; font-size: 1.1em;">
-          Enable Dark Reader Globally 
-          <input id="global-enable" type="checkbox" />
-        </label>
-      </section>
-
-      <section>
-        <h2>Global tuning</h2>
-        <label>Brightness <input id="brightness" type="range" min="80" max="120" value="100" /></label>
-        <label>Contrast <input id="contrast" type="range" min="80" max="120" value="100" /></label>
-        <label>Sepia <input id="sepia" type="range" min="0" max="40" value="0" /></label>
-        <label>Grayscale <input id="grayscale" type="range" min="0" max="30" value="0" /></label>
-        <label>Hue rotate <input id="hue" type="range" min="0" max="360" value="180" /></label>
-      </section>
-
-      <section>
-        <h2>Color Customization</h2>
-        <label>Background Color <input id="bg" type="color" value="#111827" /></label>
-        <label>Foreground Color <input id="fg" type="color" value="#e5e7eb" /></label>
-        <label>Link Color <input id="link" type="color" value="#93c5fd" /></label>
-        <div>
-          <label>Border Color</label>
-          <div style="display: flex; gap: 12px; align-items: center;">
-            <input id="border-color" type="color" value="#ffffff" />
-            <input id="border-opacity" type="range" min="0" max="100" value="14" />
-            <span id="border-opacity-value">14%</span>
-          </div>
-          <small style="color: #888;">Adjust color and opacity</small>
-        </div>
-        <div style="margin-top: 12px;">
-          <label>Surface Color</label>
-          <div style="display: flex; gap: 12px; align-items: center;">
-            <input id="surface-color" type="color" value="#ffffff" />
-            <input id="surface-opacity" type="range" min="0" max="100" value="6" />
-            <span id="surface-opacity-value">6%</span>
-          </div>
-          <small style="color: #888;">Adjust color and opacity</small>
-        </div>
-      </section>
-
-      <section>
-        <h2>Live Preview</h2>
-        <div id="preview-pane" class="preview-pane">
-          <div class="preview-content">
-            <h3>Preview</h3>
-            <p>This is a sample text to preview how your theme looks.</p>
-            <a href="#" class="preview-link">Sample Link</a>
-            <br><br>
-            <button class="preview-button" type="button">Sample Button</button>
-            <br>
-            <input type="text" class="preview-input" placeholder="Sample input" />
-            <textarea class="preview-textarea" placeholder="Sample textarea"></textarea>
+    <div class="page">
+      <header class="hero">
+        <div class="hero-brand">
+          <div class="hero-icon" aria-hidden="true"></div>
+          <div class="hero-copy">
+            <h1>Free Dark Mode</h1>
+            <p>Adjust how pages darken. Everything stays on your device.</p>
           </div>
         </div>
-      </section>
+      </header>
 
-      <section>
-        <h2>Per-site disables</h2>
-        <p>Manage websites where Free Dark Mode behaves differently.</p>
-        <div style="display: flex; gap: 8px; margin-bottom: 4px;">
-          <input id="add-site-input" type="text" placeholder="example.com" style="flex: 1; padding: 8px; border-radius: 4px; border: 1px solid #444; background: #222; color: white;" />
-          <button id="add-site-btn" type="button" style="background: #4a90e2;">Add Site</button>
+      <div class="layout">
+        <div class="panels">
+          <section class="card">
+            <div class="card-head">
+              <h2>General</h2>
+              <p>Turn dark mode on or off across all websites.</p>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-copy">
+                <span class="toggle-label">Enable globally</span>
+                <span class="toggle-hint">New tabs use these settings unless overridden below.</span>
+              </div>
+              <label class="switch">
+                <input id="global-enable" type="checkbox" />
+                <span class="switch-track" aria-hidden="true"></span>
+              </label>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>Filter tuning</h2>
+              <p>Fine-tune the filter applied to light pages.</p>
+            </div>
+            <div class="slider-grid">
+              <div class="slider-field">
+                <div class="slider-meta">
+                  <label for="brightness">Brightness</label>
+                  <output id="brightness-value" for="brightness">92</output>
+                </div>
+                <input id="brightness" type="range" min="80" max="120" value="92" />
+              </div>
+              <div class="slider-field">
+                <div class="slider-meta">
+                  <label for="contrast">Contrast</label>
+                  <output id="contrast-value" for="contrast">102</output>
+                </div>
+                <input id="contrast" type="range" min="80" max="120" value="102" />
+              </div>
+              <div class="slider-field">
+                <div class="slider-meta">
+                  <label for="sepia">Sepia</label>
+                  <output id="sepia-value" for="sepia">4</output>
+                </div>
+                <input id="sepia" type="range" min="0" max="40" value="4" />
+              </div>
+              <div class="slider-field">
+                <div class="slider-meta">
+                  <label for="grayscale">Grayscale</label>
+                  <output id="grayscale-value" for="grayscale">0</output>
+                </div>
+                <input id="grayscale" type="range" min="0" max="30" value="0" />
+              </div>
+              <div class="slider-field slider-field-wide">
+                <div class="slider-meta">
+                  <label for="hue">Hue rotate</label>
+                  <output id="hue-value" for="hue">0°</output>
+                </div>
+                <input id="hue" type="range" min="0" max="360" value="0" />
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>Colors</h2>
+              <p>Background and accent colors used behind filtered content.</p>
+            </div>
+            <div class="color-grid">
+              <label class="color-field">
+                <span>Palette preset</span>
+                <select id="palette-preset">
+                  <option value="custom">Custom</option>
+                  <option value="slate">Slate Blue</option>
+                  <option value="graphite">Graphite</option>
+                  <option value="forest">Forest</option>
+                  <option value="amber">Warm Amber</option>
+                  <option value="contrast">High Contrast</option>
+                </select>
+              </label>
+              <label class="color-field">
+                <span>Background</span>
+                <input id="bg" type="color" value="#111827" />
+              </label>
+              <label class="color-field">
+                <span>Foreground</span>
+                <input id="fg" type="color" value="#e5e7eb" />
+              </label>
+              <label class="color-field">
+                <span>Links</span>
+                <input id="link" type="color" value="#93c5fd" />
+              </label>
+            </div>
+
+            <div class="compound-grid">
+              <div class="compound-field">
+                <div class="compound-head">
+                  <span>Border</span>
+                  <output id="border-opacity-value" for="border-opacity">14%</output>
+                </div>
+                <div class="compound-controls">
+                  <input id="border-color" type="color" value="#ffffff" aria-label="Border color" />
+                  <input id="border-opacity" type="range" min="0" max="100" value="14" aria-label="Border opacity" />
+                </div>
+              </div>
+              <div class="compound-field">
+                <div class="compound-head">
+                  <span>Surface</span>
+                  <output id="surface-opacity-value" for="surface-opacity">6%</output>
+                </div>
+                <div class="compound-controls">
+                  <input id="surface-color" type="color" value="#ffffff" aria-label="Surface color" />
+                  <input id="surface-opacity" type="range" min="0" max="100" value="6" aria-label="Surface opacity" />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>Tags &amp; badges</h2>
+              <p>Colors for badges, chips, platform pills and similar compact elements.</p>
+            </div>
+            <div class="color-grid color-grid-single">
+              <label class="color-field">
+                <span>Tag text</span>
+                <input id="tag-fg" type="color" value="#dbeafe" />
+              </label>
+            </div>
+            <div class="compound-grid">
+              <div class="compound-field">
+                <div class="compound-head">
+                  <span>Tag background</span>
+                  <output id="tag-bg-opacity-value" for="tag-bg-opacity">18%</output>
+                </div>
+                <div class="compound-controls">
+                  <input id="tag-bg-color" type="color" value="#93c5fd" aria-label="Tag background color" />
+                  <input id="tag-bg-opacity" type="range" min="0" max="100" value="18" aria-label="Tag background opacity" />
+                </div>
+              </div>
+              <div class="compound-field">
+                <div class="compound-head">
+                  <span>Tag border</span>
+                  <output id="tag-border-opacity-value" for="tag-border-opacity">34%</output>
+                </div>
+                <div class="compound-controls">
+                  <input id="tag-border-color" type="color" value="#93c5fd" aria-label="Tag border color" />
+                  <input id="tag-border-opacity" type="range" min="0" max="100" value="34" aria-label="Tag border opacity" />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>Detection troubleshooting</h2>
+              <p>Tune how mixed pages (dark shell, light content) are detected.</p>
+            </div>
+            <div class="slider-grid">
+              <div class="slider-field">
+                <div class="slider-meta">
+                  <label for="detect-lightness">Light surface sensitivity</label>
+                  <output id="detect-lightness-value" for="detect-lightness">58%</output>
+                </div>
+                <input id="detect-lightness" type="range" min="45" max="80" value="58" />
+                <p class="field-help">Higher targets only very bright surfaces. Lower darkens more neutral cards.</p>
+              </div>
+              <div class="slider-field">
+                <div class="slider-meta">
+                  <label for="detect-opacity">Background opacity requirement</label>
+                  <output id="detect-opacity-value" for="detect-opacity">60%</output>
+                </div>
+                <input id="detect-opacity" type="range" min="35" max="95" value="60" />
+                <p class="field-help">Lower this when translucent tags or chips are being missed.</p>
+              </div>
+            </div>
+            <div class="toggle-row">
+              <div class="toggle-copy">
+                <span class="toggle-label">Detect small tags and badges</span>
+                <span class="toggle-hint">Platform pills, license tags, category badges and similar.</span>
+              </div>
+              <label class="switch">
+                <input id="detect-tags" type="checkbox" checked />
+                <span class="switch-track" aria-hidden="true"></span>
+              </label>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>Per-site overrides</h2>
+              <p>Disable or re-enable dark mode for specific domains.</p>
+            </div>
+            <div class="site-add">
+              <input
+                id="add-site-input"
+                type="text"
+                placeholder="example.com"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button id="add-site-btn" type="button" class="btn-primary">Add site</button>
+            </div>
+            <p id="add-site-error" class="site-error" role="alert"></p>
+            <div id="site-list" class="site-list"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>Reset</h2>
+              <p>Restore all filter and color settings to defaults.</p>
+            </div>
+            <button id="reset-theme" type="button" class="btn-ghost">Reset to defaults</button>
+          </section>
         </div>
-        <div id="add-site-error" style="color: #ff6262; font-size: 0.9em; min-height: 1.2em; margin-bottom: 12px;"></div>
-        <div id="site-list"></div>
-      </section>
-    </main>
+
+        <aside class="preview-column">
+          <section class="card card-preview">
+            <div class="card-head">
+              <h2>Live preview</h2>
+              <p>See filter changes as you adjust sliders.</p>
+            </div>
+            <div id="preview-pane" class="preview-pane">
+              <div class="preview-content">
+                <p class="preview-eyebrow">Sample article</p>
+                <h3>Readable text at night</h3>
+                <p>
+                  Body copy keeps its relative contrast while the page background
+                  shifts darker. Links and buttons stay distinguishable.
+                </p>
+                <a href="#" class="preview-link" tabindex="-1">Sample link</a>
+                <div class="preview-tags">
+                  <span class="preview-chip">Open Source</span>
+                  <span class="preview-chip">Windows</span>
+                  <span class="preview-chip">Large File Transfer</span>
+                </div>
+                <div class="preview-actions">
+                  <button class="preview-button" type="button" tabindex="-1">Primary action</button>
+                  <button class="preview-button preview-button-ghost" type="button" tabindex="-1">Secondary</button>
+                </div>
+                <input type="text" class="preview-input" placeholder="Sample input" tabindex="-1" />
+                <textarea class="preview-textarea" placeholder="Sample textarea" tabindex="-1"></textarea>
+              </div>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </div>
+    <script src="defaults.js"></script>
     <script src="options.js"></script>
   </body>
 </html>

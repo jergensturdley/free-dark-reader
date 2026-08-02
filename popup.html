@@ -7,14 +7,37 @@
   </head>
   <body>
     <main>
-      <h1>Free Dark Mode</h1>
-      <label class="row">
-        <span>Enabled</span>
-        <input id="enabled" type="checkbox" />
-      </label>
-      <button id="toggle-site" type="button">Toggle current site</button>
+      <header class="hero">
+        <h1>Free Dark Mode</h1>
+        <p class="hero-sub">No telemetry. No accounts. Everything stays local.</p>
+      </header>
+
+      <section class="card">
+        <div class="toggle-row">
+          <div class="toggle-copy">
+            <span class="toggle-label">Enabled</span>
+            <span class="toggle-hint" id="site-status"></span>
+          </div>
+          <label class="switch">
+            <input id="enabled" type="checkbox" />
+            <span class="switch-track" aria-hidden="true"></span>
+          </label>
+        </div>
+        <button id="toggle-site" type="button" class="btn-secondary btn-full">Toggle current site</button>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Element tools</h2>
+        </div>
+        <button id="pick-element" type="button" class="btn-primary">Pick element on page</button>
+        <button id="adjust-element" type="button" class="btn-secondary btn-full">Adjust right-clicked element</button>
+        <p id="picker-status" class="status" role="status"></p>
+        <div id="rule-list" class="rule-list"></div>
+        <button id="clear-rules" type="button" class="btn-ghost btn-full" hidden>Clear site rules</button>
+      </section>
+
       <a class="link" href="options.html" target="_blank" rel="noreferrer">Open settings</a>
-      <p class="note">No telemetry. No accounts. Everything stays local.</p>
     </main>
     <script src="popup.js"></script>
   </body>

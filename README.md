@@ -7,7 +7,7 @@ A privacy-first Chrome extension that darkens pages locally with no telemetry or
 1. Open `chrome://extensions`
 2. Enable `Developer mode`
 3. Click `Load unpacked`
-4. Select this folder: `~/dark-reader-local`
+4. Select this repository folder (`free-dark-mode`)
 
 ## What it does
 
